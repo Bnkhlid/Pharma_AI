@@ -11,3 +11,4 @@ export 'pharma_state_views.dart';
 export 'pharmacy_prescription_label.dart';
 export 'reminder_reliability_card.dart';
 export 'sync_status_card.dart';
+export 'web_pwa_card.dart';

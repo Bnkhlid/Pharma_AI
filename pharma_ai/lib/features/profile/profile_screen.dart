@@ -107,6 +107,8 @@ class ProfileScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: AppSpacing.lg),
+          const WebPwaCard(),
+          const SizedBox(height: AppSpacing.md),
           const ReminderReliabilityCard(),
           const SizedBox(height: AppSpacing.md),
           const SyncStatusCard(),

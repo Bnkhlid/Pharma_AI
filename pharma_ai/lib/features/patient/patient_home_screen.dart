@@ -127,6 +127,7 @@ class _PatientHomeScreenState extends State<PatientHomeScreen> {
           128 + MediaQuery.paddingOf(context).bottom,
         ),
         children: [
+          const WebPwaCard(compact: true),
           // Frosted Hero Glass Card + Today's Progress + Next Dose
           StreamBuilder<List<MedicationReminder>>(
             stream: firestore.watchReminders(uid),

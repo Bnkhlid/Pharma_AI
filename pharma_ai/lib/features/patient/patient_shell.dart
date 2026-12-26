@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -10,6 +11,7 @@ import '../../models/patient_model.dart';
 import '../../services/firestore_service.dart';
 import '../../services/local_notification_service.dart';
 import '../../services/offline_outbox_service.dart';
+import '../../services/web_pwa_bridge.dart';
 import '../../widgets/widgets.dart';
 import '../auth/auth_provider.dart';
 import '../ai_assistant/ai_assistant_screen.dart';
@@ -99,12 +101,16 @@ class _PatientShellState extends State<PatientShell>
           _showAlertBanner(n);
           final sender = n.senderName ?? '';
           final prefix = sender.isNotEmpty ? '$sender: ' : '';
-          unawaited(
-            localNotifs.showForegroundNotification(
-              title: n.title,
-              body: '$prefix${n.body}',
-            ),
-          );
+          if (kIsWeb) {
+            WebPwaBridge.showNotification(n.title, '$prefix${n.body}');
+          } else {
+            unawaited(
+              localNotifs.showForegroundNotification(
+                title: n.title,
+                body: '$prefix${n.body}',
+              ),
+            );
+          }
         }
       }
     }, onError: (_) {});
