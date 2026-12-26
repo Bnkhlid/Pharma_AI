@@ -124,24 +124,33 @@ class AuthService {
     return appUser;
   }
 
-  /// Authenticates with Google using `google_sign_in` v7 and signs in to Firebase.
+  /// Authenticates with Google: uses Firebase `signInWithPopup` on Web
+  /// (zero clientId meta-tag required) and `google_sign_in` v7 on mobile.
   /// If this is a new user, caller must collect/confirm role and phone in Profile Setup.
   Future<UserCredential> signInWithGoogle({
     UserRole? defaultRole,
     String locale = 'en',
   }) async {
-    await _ensureGoogleInitialized();
-    final googleAccount = await GoogleSignIn.instance.authenticate();
-    final idToken = googleAccount.authentication.idToken;
-    final authz = await googleAccount.authorizationClient
-        .authorizationForScopes(const ['email', 'profile']);
+    final UserCredential userCredential;
+    if (kIsWeb) {
+      final provider = GoogleAuthProvider()
+        ..addScope('email')
+        ..addScope('profile')
+        ..setCustomParameters({'prompt': 'select_account'});
+      userCredential = await _auth.signInWithPopup(provider);
+    } else {
+      await _ensureGoogleInitialized();
+      final googleAccount = await GoogleSignIn.instance.authenticate();
+      final idToken = googleAccount.authentication.idToken;
+      final authz = await googleAccount.authorizationClient
+          .authorizationForScopes(const ['email', 'profile']);
 
-    final credential = GoogleAuthProvider.credential(
-      accessToken: authz?.accessToken,
-      idToken: idToken,
-    );
-
-    final userCredential = await _auth.signInWithCredential(credential);
+      final credential = GoogleAuthProvider.credential(
+        accessToken: authz?.accessToken,
+        idToken: idToken,
+      );
+      userCredential = await _auth.signInWithCredential(credential);
+    }
     final firebaseUser = userCredential.user;
     if (firebaseUser != null) {
       final existing = await _firestoreService.getUser(firebaseUser.uid);
@@ -170,11 +179,13 @@ class AuthService {
   }
 
   Future<void> signOut() async {
-    try {
-      await _ensureGoogleInitialized();
-      await GoogleSignIn.instance.signOut();
-    } catch (_) {
-      // Ignore if Google Sign-In wasn't initialized (e.g. Web without clientId).
+    if (!kIsWeb) {
+      try {
+        await _ensureGoogleInitialized();
+        await GoogleSignIn.instance.signOut();
+      } catch (_) {
+        // Ignore if Google Sign-In wasn't initialized.
+      }
     }
     await _auth.signOut();
   }

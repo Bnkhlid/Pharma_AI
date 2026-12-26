@@ -8,6 +8,7 @@ import '../../core/core.dart';
 import '../../models/care_chat_model.dart';
 import '../../models/notification_model.dart';
 import '../../models/patient_model.dart';
+import '../../models/reminder_model.dart';
 import '../../services/firestore_service.dart';
 import '../../services/local_notification_service.dart';
 import '../../services/offline_outbox_service.dart';
@@ -39,6 +40,10 @@ class _PatientShellState extends State<PatientShell>
   StreamSubscription<List<AppNotification>>? _alertSub;
   StreamSubscription<PatientProfile?>? _profileSub;
   StreamSubscription<CareThread?>? _threadDeliverySub;
+  StreamSubscription<List<MedicationReminder>>? _webReminderSub;
+  Timer? _webReminderTimer;
+  List<MedicationReminder> _webReminders = const [];
+  final Set<String> _firedWebReminderKeys = <String>{};
   String? _lastDeliveredStamp;
   String? _subscribedUid;
   String? _reconciledForUid;
@@ -72,11 +77,25 @@ class _PatientShellState extends State<PatientShell>
     _alertSub?.cancel();
     _profileSub?.cancel();
     _threadDeliverySub?.cancel();
+    _webReminderSub?.cancel();
+    _webReminderTimer?.cancel();
+    _webReminders = const [];
+    _firedWebReminderKeys.clear();
     if (uid.isEmpty) return;
 
     final firestore = context.read<FirestoreService>();
     final localNotifs = context.read<LocalNotificationService>();
     unawaited(_reconcileAlarmsOnce(uid, firestore, localNotifs));
+    if (kIsWeb) {
+      _webReminderSub = firestore.watchReminders(uid).listen((list) {
+        _webReminders = list;
+        _checkDueWebReminders();
+      }, onError: (_) {});
+      _webReminderTimer = Timer.periodic(
+        const Duration(seconds: 30),
+        (_) => _checkDueWebReminders(),
+      );
+    }
     _alertSub = firestore.watchNotifications(uid).listen((notifs) {
       final now = DateTime.now();
       if (!_alertsSeeded) {
@@ -210,12 +229,53 @@ class _PatientShellState extends State<PatientShell>
     }
   }
 
+  void _checkDueWebReminders() {
+    if (!kIsWeb || !mounted || _webReminders.isEmpty) return;
+    final now = DateTime.now();
+    final dateKey = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final hhmm = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final l10n = AppLocalizations.of(context);
+    final isAr = l10n.isArabic;
+
+    for (final r in _webReminders) {
+      if (!r.isEnabled) continue;
+      if (!r.daysOfWeek.contains(now.weekday)) continue;
+      if (!r.scheduledTimes.contains(hhmm)) continue;
+      final key = '${r.id}:$dateKey:$hhmm';
+      if (!_firedWebReminderKeys.add(key)) continue;
+
+      final title = isAr
+          ? 'ميعاد الدوا: ${r.medicineName}'
+          : 'Medication Time: ${r.medicineName}';
+      final body = r.dosage.isNotEmpty
+          ? (isAr
+              ? '\u2066${r.dosage}\u2069 • الساعة \u2066$hhmm\u2069'
+              : '\u2066${r.dosage}\u2069 • at \u2066$hhmm\u2069')
+          : (isAr ? 'موعد الجرعة: الساعة \u2066$hhmm\u2069' : 'Scheduled dose at \u2066$hhmm\u2069');
+
+      WebPwaBridge.showNotification(title, body);
+      AppSnackBar.show(
+        context,
+        type: AppAlertType.info,
+        icon: Icons.alarm_rounded,
+        message: '$title — $body',
+        actionLabel: l10n.tabSchedule,
+        duration: const Duration(seconds: 8),
+        onAction: () {
+          if (mounted) setState(() => _index = 3);
+        },
+      );
+    }
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _alertSub?.cancel();
     _profileSub?.cancel();
     _threadDeliverySub?.cancel();
+    _webReminderSub?.cancel();
+    _webReminderTimer?.cancel();
     super.dispose();
   }
 
