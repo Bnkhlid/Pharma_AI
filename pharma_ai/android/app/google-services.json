@@ -1,0 +1,62 @@
+{
+  "project_info": {
+    "project_number": "856414980003",
+    "project_id": "pharma-ai-7595a",
+    "storage_bucket": "pharma-ai-7595a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:856414980003:android:31cce940807c1c2215fc16",
+        "android_client_info": {
+          "package_name": "com.pharmaai.pharma_ai"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "856414980003-cvkgense8kk60v1aao8ms6o1jh7s82g9.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.pharmaai.pharma_ai",
+            "certificate_hash": "acc5e9b8fb4c5b6444e6610c789fa89749ff9e41"
+          }
+        },
+        {
+          "client_id": "856414980003-k8tpo51j9kv1mcr0bglnm9fuqtdm9ae2.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.pharmaai.pharma_ai",
+            "certificate_hash": "11b6bbaedd43f285ad9d08e6b86b5713cdd1c272"
+          }
+        },
+        {
+          "client_id": "856414980003-nvlcnb84u0ilkbl466350qgsc0e05996.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCFZvAxzsT0TsjvpRsWpsqTZSxo6EH7gxc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "856414980003-nvlcnb84u0ilkbl466350qgsc0e05996.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "856414980003-97qtnjl4bab5h0eqsan2kujas4vmb81e.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.pharmaai.pharmaAi"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

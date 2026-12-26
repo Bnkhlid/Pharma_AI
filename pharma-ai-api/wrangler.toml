@@ -1,0 +1,36 @@
+name = "pharma-ai-api"
+main = "src/index.js"
+compatibility_date = "2025-12-01"
+
+[ai]
+binding = "AI"
+
+[vars]
+FIREBASE_PROJECT_ID = "pharma-ai-7595a"
+GEMINI_MODEL = "gemini-3-flash-preview"
+CF_TEXT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+CF_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct"
+GROQ_MODEL = "openai/gpt-oss-120b"
+# OpenCode free tier enabled ONLY with verified zero-retention model ID.
+# Privacy blocklist in code still rejects Big Pickle, stealth, alpha, etc.
+OPENCODE_MODEL = "deepseek-v4.1-flash-free"
+PROVIDER_TIMEOUT_MS = "4500"
+TEXT_TOTAL_BUDGET_MS = "9500"
+VISION_TIMEOUT_MS = "8500"
+GEMINI_VISION_TIMEOUT_MS = "5500"
+VISION_TOTAL_BUDGET_MS = "14000"
+COOLDOWN_RATE_LIMIT_SEC = "600"
+COOLDOWN_ERROR_SEC = "120"
+COOLDOWN_VISION_TIMEOUT_SEC = "300"
+# Privacy gate: Groq stays last-resort in Auto until owner confirms Zero Data Retention in Groq Console.
+GROQ_ZDR_CONFIRMED = "false"
+MAX_OUTPUT_TOKENS = "1200"
+MAX_INTERACTION_TOKENS = "1200"
+MAX_VISION_TOKENS = "512"
+MAX_STAGE2_TOKENS = "450"
+RATE_LIMIT_MAX = "30"
+RATE_LIMIT_WINDOW_MS = "3600000"
+
+[[kv_namespaces]]
+binding = "RATE_LIMIT_KV"
+id = "52ab1a69a40e4fbfa38666abe50aed21"

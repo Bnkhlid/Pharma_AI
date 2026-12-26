@@ -1,0 +1,33 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Profile avatars: users can read signed-in and write only their own avatar
+    match /avatars/{uid}/{allPaths=**} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() && request.auth.uid == uid
+        && request.resource.size < 5 * 1024 * 1024;
+    }
+
+    // Prescription images: patient owns their folder; authenticated pharmacists can read/upload
+    match /prescriptions/{patientId}/{allPaths=**} {
+      allow read: if isSignedIn() && (
+        request.auth.uid == patientId
+        || firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'pharmacist'
+      );
+      allow write: if isSignedIn() && (
+        request.auth.uid == patientId
+        || firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'pharmacist'
+      ) && request.resource.size < 10 * 1024 * 1024;
+    }
+
+    // Deny everything else by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

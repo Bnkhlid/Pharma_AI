@@ -1,0 +1,21 @@
+# Local tooling & build artifacts
+node_modules/
+.wrangler/
+.dart_tool/
+build/
+.gradle/
+.idea/
+*.log
+*.tmp
+.phase1-backup-*/
+
+# Secrets & signing keys (NEVER commit)
+*.jks
+*.keystore
+key.properties
+local.properties
+.env
+.env.*
+.dev.vars
+*service-account*.json
+*credentials*.json
