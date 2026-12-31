@@ -22,19 +22,15 @@
   safeStatus('جاري تجهيز المحرك...', 'Preparing engine...');
 
   try {
+    // Use Google's global gstatic.com CDN for CanvasKit (default in Flutter),
+    // which is much faster than *.web.app hosting for large WASM files in Egypt.
+    // Still omits deprecated serviceWorkerSettings to prevent iOS Safari reload loops.
     _flutter.loader.load({
-      config: {
-        // Serve CanvasKit from the same origin to avoid blocked/slow gstatic.com
-        // dynamic imports on older iOS Safari and mobile networks.
-        canvasKitBaseUrl: '/canvaskit/'
-      },
       onEntrypointLoaded: function (engineInitializer) {
         if (started) return;
         started = true;
         safeStatus('جاري تشغيل التطبيق...', 'Starting app...');
-        engineInitializer.initializeEngine({
-          canvasKitBaseUrl: '/canvaskit/'
-        }).then(function (appRunner) {
+        engineInitializer.initializeEngine().then(function (appRunner) {
           return appRunner.runApp();
         }).then(function () {
           safeHide();

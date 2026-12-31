@@ -21,6 +21,9 @@
 
   <title>Pharma AI</title>
   <link rel="manifest" href="manifest.json">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="dns-prefetch" href="https://www.gstatic.com">
+  <link rel="preload" href="main.dart.js" as="script">
 
   <style>
     html, body {
@@ -268,12 +271,33 @@
       }
     });
 
-    // Safety timeout: never trap any user on an infinite spinner.
+    // Safety notice: after 45s show Retry/Reset while keeping the spinner alive
+    // so slow networks can still finish loading seamlessly.
     __pharmaTimeoutId = setTimeout(function () {
       if (!__pharmaLoaded) {
-        window.__pharmaLoader.showError('Timeout waiting for Flutter web engine.');
+        var box = document.getElementById('pharma-error');
+        var msg = document.getElementById('pharma-error-msg');
+        var det = document.getElementById('pharma-error-detail');
+        var iosVer = pharmaGetIosVersion();
+        if (box) box.style.display = 'block';
+        if (msg) {
+          if (iosVer !== null && iosVer < 15) {
+            msg.innerHTML =
+              'إصدار iOS الحالي (' + iosVer + ') قديم لتشغيل نسخة الويب الحديثة.<br>' +
+              'حدّث نظام iOS إلى 15 أو أحدث، أو افتح الرابط من Chrome محدث.<br><br>' +
+              '<span style="font-size:12px;">Your iOS version (' + iosVer + ') is too old for this web engine. Please update to iOS 15+ or use an updated browser.</span>';
+          } else {
+            msg.innerHTML =
+              'الشبكة بطيئة قليلاً — ما زال التطبيق قيد التحميل.<br>' +
+              'يمكنك الانتظار أو إعادة المحاولة.<br><br>' +
+              '<span style="font-size:12px;">Connection looks slow — still loading in the background. You can wait or retry.</span>';
+          }
+        }
+        if (det) {
+          det.textContent = 'Still loading main bundle / engine...';
+        }
       }
-    }, 30000);
+    }, 45000);
 
     // 5. PWA install prompt & browser notification hooks.
     window.__pharmaInstallPrompt = null;
