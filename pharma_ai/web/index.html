@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="ar">
 <head>
   <base href="$FLUTTER_BASE_HREF">
 
@@ -22,16 +22,273 @@
   <title>Pharma AI</title>
   <link rel="manifest" href="manifest.json">
 
+  <style>
+    html, body {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      background: linear-gradient(180deg, #DFF2EA 0%, #FFFFFF 100%);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Tahoma, Arial, sans-serif;
+      color: #0A4F63;
+      -webkit-font-smoothing: antialiased;
+    }
+    #pharma-loader {
+      position: fixed;
+      top: 0; right: 0; bottom: 0; left: 0;
+      display: -webkit-flex;
+      display: flex;
+      -webkit-flex-direction: column;
+      flex-direction: column;
+      -webkit-align-items: center;
+      align-items: center;
+      -webkit-justify-content: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      background: linear-gradient(180deg, #DFF2EA 0%, #FFFFFF 100%);
+      z-index: 9999;
+      -webkit-transition: opacity 0.25s ease;
+      transition: opacity 0.25s ease;
+    }
+    #pharma-loader.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .pharma-logo {
+      width: 68px;
+      height: 68px;
+      border-radius: 20px;
+      margin-bottom: 16px;
+      box-shadow: 0 10px 26px rgba(10, 79, 99, 0.16);
+    }
+    .pharma-title {
+      font-size: 24px;
+      font-weight: 700;
+      margin: 0 0 8px 0;
+      color: #0A4F63;
+    }
+    .pharma-spinner {
+      width: 34px;
+      height: 34px;
+      border: 3px solid rgba(10, 79, 99, 0.18);
+      border-top-color: #0A4F63;
+      border-radius: 50%;
+      margin: 14px auto;
+      -webkit-animation: pharma-spin 0.85s linear infinite;
+      animation: pharma-spin 0.85s linear infinite;
+    }
+    @-webkit-keyframes pharma-spin {
+      to { -webkit-transform: rotate(360deg); }
+    }
+    @keyframes pharma-spin {
+      to { transform: rotate(360deg); }
+    }
+    .pharma-status {
+      font-size: 14px;
+      color: #355E6B;
+      line-height: 1.5;
+      max-width: 320px;
+      margin: 4px 0;
+    }
+    #pharma-error {
+      display: none;
+      margin-top: 16px;
+      padding: 16px;
+      max-width: 340px;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid rgba(10, 79, 99, 0.18);
+      border-radius: 18px;
+      box-shadow: 0 8px 24px rgba(10, 79, 99, 0.1);
+    }
+    .pharma-btn {
+      display: inline-block;
+      margin: 6px 4px 0 4px;
+      padding: 10px 18px;
+      border-radius: 999px;
+      border: none;
+      background: #0A4F63;
+      color: #FFFFFF;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .pharma-btn-outline {
+      background: transparent;
+      color: #0A4F63;
+      border: 1px solid #0A4F63;
+    }
+    .pharma-detail {
+      font-size: 11px;
+      color: #607D87;
+      margin-top: 8px;
+      word-break: break-word;
+    }
+  </style>
+
   <script>
+    // ES5-only script so even older iOS Safari (12/13/14) executes safely.
+
+    // 1. Polyfill WebAssembly.compileStreaming / instantiateStreaming for Safari < 15.
+    if (typeof WebAssembly !== 'undefined') {
+      if (typeof WebAssembly.compileStreaming !== 'function') {
+        WebAssembly.compileStreaming = function (source) {
+          return Promise.resolve(source)
+            .then(function (resp) { return resp.arrayBuffer(); })
+            .then(function (bytes) { return WebAssembly.compile(bytes); });
+        };
+      }
+      if (typeof WebAssembly.instantiateStreaming !== 'function') {
+        WebAssembly.instantiateStreaming = function (source, importObject) {
+          return Promise.resolve(source)
+            .then(function (resp) { return resp.arrayBuffer(); })
+            .then(function (bytes) { return WebAssembly.instantiate(bytes, importObject); });
+        };
+      }
+    }
+
+    // 2. Unregister any stale deprecated flutter_service_worker.js that can trap Safari in reloads.
+    if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+      navigator.serviceWorker.getRegistrations().then(function (regs) {
+        for (var i = 0; i < regs.length; i++) {
+          var scriptUrl = (regs[i].active && regs[i].active.scriptURL) ||
+            (regs[i].installing && regs[i].installing.scriptURL) ||
+            (regs[i].waiting && regs[i].waiting.scriptURL) || '';
+          if (scriptUrl.indexOf('flutter_service_worker.js') !== -1) {
+            regs[i].unregister();
+          }
+        }
+      })['catch'](function () {});
+    }
+
+    // 3. Detect iOS version (Safari < 14 cannot parse modern JS syntax like ??= / ?.).
+    function pharmaGetIosVersion() {
+      var ua = navigator.userAgent || '';
+      var match = ua.match(/OS (\d+)[._](\d+)/i);
+      if (match && /iPhone|iPad|iPod/i.test(ua)) {
+        return parseFloat(match[1] + '.' + match[2]);
+      }
+      return null;
+    }
+
+    // 4. Loader & fallback UI controller.
+    var __pharmaLoaded = false;
+    var __pharmaTimeoutId = null;
+
+    window.__pharmaLoader = {
+      setStatus: function (ar, en) {
+        var el = document.getElementById('pharma-status-text');
+        if (el) el.textContent = ar + ' • ' + en;
+      },
+      hide: function () {
+        if (__pharmaLoaded) return;
+        __pharmaLoaded = true;
+        if (__pharmaTimeoutId) {
+          clearTimeout(__pharmaTimeoutId);
+          __pharmaTimeoutId = null;
+        }
+        var el = document.getElementById('pharma-loader');
+        if (el) {
+          el.className = 'hidden';
+          setTimeout(function () {
+            if (el.parentNode) el.parentNode.removeChild(el);
+          }, 300);
+        }
+      },
+      showError: function (detail) {
+        if (__pharmaLoaded) return;
+        if (__pharmaTimeoutId) {
+          clearTimeout(__pharmaTimeoutId);
+          __pharmaTimeoutId = null;
+        }
+        var spinner = document.getElementById('pharma-spinner');
+        var box = document.getElementById('pharma-error');
+        var msg = document.getElementById('pharma-error-msg');
+        var det = document.getElementById('pharma-error-detail');
+        var iosVer = pharmaGetIosVersion();
+        if (spinner) spinner.style.display = 'none';
+        if (box) box.style.display = 'block';
+        if (msg) {
+          if (iosVer !== null && iosVer < 15) {
+            msg.innerHTML =
+              'إصدار iOS الحالي (' + iosVer + ') قديم لتشغيل نسخة الويب الحديثة.<br>' +
+              'حدّث نظام iOS إلى 15 أو أحدث، أو افتح الرابط من Chrome محدث.<br><br>' +
+              '<span style="font-size:12px;">Your iOS version (' + iosVer + ') is too old for this web engine. Please update to iOS 15+ or use an updated browser.</span>';
+          } else {
+            msg.innerHTML =
+              'تأخر تحميل التطبيق أو حدث خطأ في المتصفح.<br>' +
+              'جرّب إعادة المحاولة أو مسح الكاش المؤقت.<br><br>' +
+              '<span style="font-size:12px;">The app took too long to load or hit a browser error. Please retry or clear cached files.</span>';
+          }
+        }
+        if (det && detail) {
+          det.textContent = String(detail).slice(0, 180);
+        }
+      }
+    };
+
+    window.pharmaRetryLoad = function () {
+      window.location.reload();
+    };
+
+    window.pharmaClearCacheAndReload = function () {
+      var done = function () { window.location.replace(window.location.pathname + '?r=' + Date.now()); };
+      var tasks = [];
+      if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+        tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+          for (var i = 0; i < regs.length; i++) regs[i].unregister();
+        })['catch'](function () {}));
+      }
+      if ('caches' in window && caches.keys) {
+        tasks.push(caches.keys().then(function (keys) {
+          return Promise.all(keys.map(function (k) { return caches['delete'](k); }));
+        })['catch'](function () {}));
+      }
+      if (tasks.length > 0 && typeof Promise !== 'undefined') {
+        Promise.all(tasks).then(done, done);
+      } else {
+        done();
+      }
+    };
+
+    window.addEventListener('error', function (ev) {
+      if (!__pharmaLoaded) {
+        var text = (ev && ev.message) || 'Script error';
+        // Ignore harmless external script noise after boot; only show if still loading.
+        if (text.indexOf('ResizeObserver') === -1) {
+          window.__pharmaLoader.showError(text);
+        }
+      }
+    });
+    window.addEventListener('unhandledrejection', function (ev) {
+      if (!__pharmaLoaded) {
+        var reason = ev && ev.reason;
+        var text = (reason && reason.message) ? reason.message : String(reason || 'Load error');
+        window.__pharmaLoader.showError(text);
+      }
+    });
+
+    // Safety timeout: never trap any user on an infinite spinner.
+    __pharmaTimeoutId = setTimeout(function () {
+      if (!__pharmaLoaded) {
+        window.__pharmaLoader.showError('Timeout waiting for Flutter web engine.');
+      }
+    }, 30000);
+
+    // 5. PWA install prompt & browser notification hooks.
     window.__pharmaInstallPrompt = null;
     window.addEventListener('beforeinstallprompt', function (e) {
       e.preventDefault();
       window.__pharmaInstallPrompt = e;
-      window.dispatchEvent(new CustomEvent('pharma-pwa-ready'));
+      if (typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('pharma-pwa-ready'));
+      }
     });
     window.addEventListener('appinstalled', function () {
       window.__pharmaInstallPrompt = null;
-      window.dispatchEvent(new CustomEvent('pharma-pwa-installed'));
+      if (typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('pharma-pwa-installed'));
+      }
     });
 
     window.pharmaCanInstall = function () {
@@ -39,27 +296,27 @@
     };
 
     window.pharmaIsStandalone = function () {
-      return (
-        window.matchMedia('(display-mode: standalone)').matches ||
-        window.navigator.standalone === true
-      );
+      var standalone = false;
+      if (window.matchMedia) {
+        standalone = window.matchMedia('(display-mode: standalone)').matches;
+      }
+      return standalone || window.navigator.standalone === true;
     };
 
     window.pharmaIsIos = function () {
-      return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+      return /iPad|iPhone|iPod/.test(navigator.userAgent || '') && !window.MSStream;
     };
 
-    window.pharmaPromptInstall = async function () {
-      const promptEvent = window.__pharmaInstallPrompt;
-      if (!promptEvent) return 'unavailable';
+    window.pharmaPromptInstall = function () {
+      var promptEvent = window.__pharmaInstallPrompt;
+      if (!promptEvent) return Promise.resolve('unavailable');
       promptEvent.prompt();
-      try {
-        const result = await promptEvent.userChoice;
+      return Promise.resolve(promptEvent.userChoice).then(function (result) {
         window.__pharmaInstallPrompt = null;
         return result && result.outcome ? result.outcome : 'dismissed';
-      } catch (_) {
+      }, function () {
         return 'dismissed';
-      }
+      });
     };
 
     window.pharmaNotificationPermission = function () {
@@ -67,12 +324,14 @@
       return Notification.permission;
     };
 
-    window.pharmaRequestNotificationPermission = async function () {
-      if (!('Notification' in window)) return 'unsupported';
+    window.pharmaRequestNotificationPermission = function () {
+      if (!('Notification' in window)) return Promise.resolve('unsupported');
       try {
-        return await Notification.requestPermission();
+        return Promise.resolve(Notification.requestPermission())['catch'](function () {
+          return 'denied';
+        });
       } catch (_) {
-        return 'denied';
+        return Promise.resolve('denied');
       }
     };
 
@@ -93,9 +352,37 @@
         return false;
       }
     };
+
+    // Hide fallback loader automatically if Flutter renders its first frame.
+    window.addEventListener('flutter-first-frame', function () {
+      window.__pharmaLoader.hide();
+    });
   </script>
 </head>
-<body style="background-color:#DFF2EA;margin:0;">
+<body>
+  <div id="pharma-loader" dir="rtl">
+    <img class="pharma-logo" src="icons/Icon-192.png" alt="Pharma AI"/>
+    <div class="pharma-title">Pharma AI</div>
+    <div id="pharma-spinner" class="pharma-spinner"></div>
+    <div id="pharma-status-text" class="pharma-status">جاري تحميل التطبيق... • Loading app...</div>
+    <div id="pharma-error">
+      <div id="pharma-error-msg" class="pharma-status"></div>
+      <div style="margin-top:10px;">
+        <button class="pharma-btn" onclick="window.pharmaRetryLoad()">إعادة المحاولة / Retry</button>
+        <button class="pharma-btn pharma-btn-outline" onclick="window.pharmaClearCacheAndReload()">مسح الكاش / Reset</button>
+      </div>
+      <div id="pharma-error-detail" class="pharma-detail"></div>
+    </div>
+  </div>
+  <script>
+    // Warn immediately on iOS < 14 before loading modern JS syntax that would fail to parse.
+    (function () {
+      var v = pharmaGetIosVersion();
+      if (v !== null && v < 14) {
+        window.__pharmaLoader.showError('iOS ' + v + ' Safari detected');
+      }
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

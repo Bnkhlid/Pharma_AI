@@ -32,7 +32,8 @@ Future<void> main() async {
   final localNotifications = LocalNotificationService();
   final outbox = OfflineOutboxService();
 
-  // Wire Crashlytics & background FCM handler synchronously (zero network I/O).
+  // Wire Crashlytics & background FCM handler safely (skip on Web where older
+  // iOS Safari < 16.4 lacks Web Push and can throw before runApp).
   if (!kIsWeb) {
     FlutterError.onError = (errorDetails) {
       FirebaseCrashlytics.instance.recordFlutterFatalError(errorDetails);
@@ -41,17 +42,19 @@ Future<void> main() async {
       FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
       return true;
     };
+    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
   }
-  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
   // Render first usable frame immediately; defer network & plugin init until after first frame.
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(() async {
       final startupTrace = await performance.startTrace('app_startup');
-      await Future.wait([
-        remoteConfig.initialize(),
-        localNotifications.initialize(),
-      ]);
+      try {
+        await remoteConfig.initialize();
+      } catch (_) {}
+      try {
+        await localNotifications.initialize();
+      } catch (_) {}
       await performance.stopTrace(startupTrace);
     }());
   });

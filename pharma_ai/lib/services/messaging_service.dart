@@ -13,17 +13,19 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 /// Firebase Cloud Messaging service for medication and refill reminders.
 /// Stores FCM token / FID in `users/{uid}.fcmTokens` and displays foreground pushes
 /// via [LocalNotificationService] while keeping local reminders independent.
+/// Safe on older iOS Safari (<16.4) where Web Push APIs are unsupported.
 class MessagingService {
   MessagingService({
     FirebaseMessaging? messaging,
     FirestoreService? firestoreService,
     LocalNotificationService? localNotificationService,
-  })  : _messaging = messaging ?? FirebaseMessaging.instance,
+  })  : _messagingOverride = messaging,
         _firestoreService = firestoreService ?? FirestoreService(),
         _localNotifications =
             localNotificationService ?? LocalNotificationService();
 
-  final FirebaseMessaging _messaging;
+  final FirebaseMessaging? _messagingOverride;
+  FirebaseMessaging? _messagingInstance;
   final FirestoreService _firestoreService;
   final LocalNotificationService _localNotifications;
   StreamSubscription<RemoteMessage>? _foregroundSub;
@@ -32,21 +34,40 @@ class MessagingService {
   String? _syncedFid;
   Set<String> _knownServerTokens = const <String>{};
 
+  Future<FirebaseMessaging?> _resolveMessaging() async {
+    if (_messagingOverride != null) return _messagingOverride;
+    if (_messagingInstance != null) return _messagingInstance;
+    try {
+      if (kIsWeb) {
+        final supported = await FirebaseMessaging.instance.isSupported();
+        if (!supported) return null;
+      }
+      _messagingInstance = FirebaseMessaging.instance;
+      return _messagingInstance;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Stream<RemoteMessage> get onForegroundMessage =>
       FirebaseMessaging.onMessage;
 
   Stream<RemoteMessage> get onMessageOpenedApp =>
       FirebaseMessaging.onMessageOpenedApp;
 
-  Future<NotificationSettings> requestPermission() {
-    return _messaging.requestPermission(
+  Future<NotificationSettings?> requestPermission() async {
+    final msg = await _resolveMessaging();
+    if (msg == null) return null;
+    return msg.requestPermission(
       alert: true,
       badge: true,
       sound: true,
     );
   }
 
-  void listenForegroundMessages() {
+  Future<void> listenForegroundMessages() async {
+    final msg = await _resolveMessaging();
+    if (msg == null) return;
     _foregroundSub ??= FirebaseMessaging.onMessage.listen((message) {
       final title = message.notification?.title ?? 'Pharma AI';
       final body = message.notification?.body ?? '';
@@ -61,11 +82,13 @@ class MessagingService {
     List<String> existingTokens = const [],
   }) async {
     try {
-      listenForegroundMessages();
+      final msg = await _resolveMessaging();
+      if (msg == null) return;
+      await listenForegroundMessages();
       _syncedUid = uid;
       _knownServerTokens = existingTokens.toSet();
       await requestPermission();
-      _regSub ??= _messaging.onRegistered.listen((fid) {
+      _regSub ??= msg.onRegistered.listen((fid) {
         final targetUid = _syncedUid;
         if (targetUid == null || targetUid.isEmpty || fid.isEmpty) return;
         if (_syncedFid == fid || _knownServerTokens.contains(fid)) return;
@@ -73,7 +96,7 @@ class MessagingService {
         _knownServerTokens = {..._knownServerTokens, fid};
         _firestoreService.registerFcmToken(targetUid, fid);
       });
-      await _messaging.register();
+      await msg.register();
     } catch (_) {
       // On Web or devices without push/VAPID setup, keep app flow unblocked.
       if (!kIsWeb) rethrow;

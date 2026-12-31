@@ -195,7 +195,9 @@ class _PatientShellState extends State<PatientShell>
     FirestoreService firestore,
     LocalNotificationService localNotifs,
   ) async {
-    if (_reconcilingAlarms || _reconciledForUid == uid || uid.isEmpty) return;
+    if (kIsWeb || _reconcilingAlarms || _reconciledForUid == uid || uid.isEmpty) {
+      return;
+    }
     _reconcilingAlarms = true;
     try {
       final data = await firestore.fetchRemindersAndMedicationsForReconcile(uid);

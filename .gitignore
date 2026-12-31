@@ -1,6 +1,7 @@
 # Local tooling & build artifacts
 node_modules/
 .wrangler/
+.firebase/
 .dart_tool/
 build/
 .gradle/
