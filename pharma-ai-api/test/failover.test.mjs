@@ -515,3 +515,167 @@ test('12. Total deadline budget: vision & text stop cleanly instead of stacking 
   // After Gemini (4.5s) + Cloudflare (4.5s) = 9.0s, only 0.5s remains (< 1.2s min), so Groq is skipped!
   assert.deepEqual(attempted, ['gemini', 'cloudflare']);
 });
+
+test('13. Vision model-specific routing supports all allowlisted models & blocks unapproved overrides', async () => {
+  resetStateForTest();
+  const env = createEnv({ GROQ_VISION_MODEL: 'qwen/qwen3.8-27b' });
+
+  // When GROQ_VISION_MODEL is configured, Auto puts Gemini -> Cloudflare -> Groq last-resort
+  assert.deepEqual(
+    buildCandidateProviders('auto', true, env, { requireVision: true }),
+    ['gemini', 'cloudflare', 'groq'],
+  );
+
+  // Explicit Cloudflare model override runs first, then falls back cleanly
+  assert.deepEqual(
+    buildCandidateProviders(
+      'cloudflare:@cf/mistralai/mistral-small-3.1-24b-instruct',
+      true,
+      env,
+      { requireVision: true },
+    ),
+    [
+      'cloudflare:@cf/mistralai/mistral-small-3.1-24b-instruct',
+      'gemini',
+      'cloudflare',
+      'groq',
+    ],
+  );
+
+  // Default Cloudflare model override avoids duplicate 'cloudflare' entry
+  assert.deepEqual(
+    buildCandidateProviders(
+      'cloudflare:@cf/meta/llama-3.2-11b-vision-instruct',
+      true,
+      env,
+      { requireVision: true },
+    ),
+    ['cloudflare:@cf/meta/llama-3.2-11b-vision-instruct', 'gemini', 'groq'],
+  );
+
+  // Text-only Groq model & OpenCode blocked model are rejected for vision
+  assert.equal(
+    isProviderConfigured('groq:openai/gpt-oss-120b', env, { requireVision: true }),
+    false,
+  );
+  assert.equal(
+    isProviderConfigured('opencode:big-pickle', env, { requireVision: true }),
+    false,
+  );
+
+  // Verify Cloudflare payload schemas per model family
+  const seenCalls = [];
+  const cfEnv = createEnv({
+    GROQ_VISION_MODEL: 'qwen/qwen3.8-27b',
+    AI: {
+      run: async (model, payload) => {
+        seenCalls.push({ model, payload });
+        if (model.includes('moondream')) {
+          return {
+            answer: JSON.stringify({
+              rawText: 'Panadol 500 mg tablet',
+              items: [{ name: 'Panadol', dosage: '500 mg tablet', frequency: '' }],
+            }),
+          };
+        }
+        return {
+          response: JSON.stringify({
+            rawText: 'Augmentin 1g tablet',
+            items: [{ name: 'Augmentin', dosage: '1g tablet', frequency: '' }],
+          }),
+        };
+      },
+    },
+  });
+
+  const imgBody = {
+    imageBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    mimeType: 'image/png',
+    language: 'en',
+  };
+
+  const rMistral = await handleRequest(
+    postJson('/analyze-prescription', {
+      ...imgBody,
+      preferredProvider: 'cloudflare:@cf/mistralai/mistral-small-3.1-24b-instruct',
+    }),
+    cfEnv,
+    { verifyToken: okAuth, logger: () => {} },
+  );
+  assert.equal(rMistral.status, 200);
+  const dMistral = await rMistral.json();
+  assert.equal(dMistral.provider, 'cloudflare');
+  assert.equal(dMistral.model, '@cf/mistralai/mistral-small-3.1-24b-instruct');
+  assert.equal(Array.isArray(seenCalls[0].payload.messages), true);
+
+  const rScout = await handleRequest(
+    postJson('/analyze-prescription', {
+      ...imgBody,
+      preferredProvider: 'cloudflare:@cf/meta/llama-4-scout-17b-16e-instruct',
+    }),
+    cfEnv,
+    { verifyToken: okAuth, logger: () => {} },
+  );
+  assert.equal(rScout.status, 200);
+  const dScout = await rScout.json();
+  assert.equal(dScout.model, '@cf/meta/llama-4-scout-17b-16e-instruct');
+  assert.equal(Array.isArray(seenCalls[1].payload.messages), true);
+
+  const rMoon = await handleRequest(
+    postJson('/analyze-prescription', {
+      ...imgBody,
+      preferredProvider: 'cloudflare:@cf/moondream/moondream3.1-9B-A2B',
+    }),
+    cfEnv,
+    { verifyToken: okAuth, logger: () => {} },
+  );
+  assert.equal(rMoon.status, 200);
+  const dMoon = await rMoon.json();
+  assert.equal(dMoon.model, '@cf/moondream/moondream3.1-9B-A2B');
+  assert.equal(seenCalls[2].payload.task, 'query');
+  assert.equal(typeof seenCalls[2].payload.image, 'string');
+
+  // Verify Groq vision calls qwen/qwen3.8-27b (never openai/gpt-oss-120b) without response_format
+  let groqBody = null;
+  const rGroq = await handleRequest(
+    postJson('/analyze-prescription', {
+      ...imgBody,
+      preferredProvider: 'groq:qwen/qwen3.8-27b',
+    }),
+    cfEnv,
+    {
+      verifyToken: okAuth,
+      logger: () => {},
+      fetch: async (_url, opts) => {
+        groqBody = JSON.parse(opts.body);
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    rawText: 'Taltz 80 mg',
+                    items: [{ name: 'Taltz', dosage: '80 mg', frequency: '' }],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      },
+    },
+  );
+  assert.equal(rGroq.status, 200);
+  const dGroq = await rGroq.json();
+  assert.equal(dGroq.provider, 'groq');
+  assert.equal(dGroq.model, 'qwen/qwen3.8-27b');
+  assert.equal(groqBody.model, 'qwen/qwen3.8-27b');
+  assert.equal(groqBody.response_format, undefined);
+
+  // Verify <think> blocks from thinking vision models are stripped cleanly
+  assert.equal(
+    sanitizeExtractedText('<think>reading text...</think>Taltz 80 mg injection'),
+    'Taltz 80 mg injection',
+  );
+});

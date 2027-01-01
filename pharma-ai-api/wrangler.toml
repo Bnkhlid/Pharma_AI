@@ -11,6 +11,7 @@ GEMINI_MODEL = "gemini-3-flash-preview"
 CF_TEXT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
 CF_VISION_MODEL = "@cf/meta/llama-3.2-11b-vision-instruct"
 GROQ_MODEL = "openai/gpt-oss-120b"
+GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
 # OpenCode free tier enabled ONLY with verified zero-retention model ID.
 # Privacy blocklist in code still rejects Big Pickle, stealth, alpha, etc.
 OPENCODE_MODEL = "deepseek-v4.1-flash-free"

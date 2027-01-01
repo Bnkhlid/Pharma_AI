@@ -14,6 +14,55 @@ const BLOCKED_OPENCODE_MODEL_RE =
 
 export const PROVIDER_ORDER = ['gemini', 'cloudflare', 'groq', 'opencode'];
 
+export const VISION_MODEL_ALLOWLIST = {
+  gemini: ['gemini-3-flash-preview', 'gemini-2.5-flash'],
+  cloudflare: [
+    '@cf/meta/llama-3.2-11b-vision-instruct',
+    '@cf/mistralai/mistral-small-3.1-24b-instruct',
+    '@cf/meta/llama-4-scout-17b-16e-instruct',
+    '@cf/moondream/moondream3.1-9B-A2B',
+  ],
+  groq: ['qwen/qwen3.8-27b'],
+};
+
+function parseProviderTarget(specStr) {
+  const raw = typeof specStr === 'string' ? specStr.trim() : '';
+  if (!raw) return { key: '', provider: '', modelOverride: null };
+  const sepIdx = raw.indexOf(':');
+  if (sepIdx <= 0) {
+    return { key: raw.toLowerCase(), provider: raw.toLowerCase(), modelOverride: null };
+  }
+  const provider = raw.slice(0, sepIdx).trim().toLowerCase();
+  const modelOverride = raw.slice(sepIdx + 1).trim();
+  return {
+    key: `${provider}:${modelOverride}`,
+    provider,
+    modelOverride: modelOverride || null,
+  };
+}
+
+export function isAllowedVisionModel(provider, model) {
+  if (!provider || !model) return false;
+  const list = VISION_MODEL_ALLOWLIST[provider];
+  return Array.isArray(list) && list.includes(model);
+}
+
+function isAllowedVisionPreference(rawPreferred) {
+  const pref = typeof rawPreferred === 'string' ? rawPreferred.trim() : '';
+  if (!pref || pref.toLowerCase() === 'auto') return 'auto';
+  const target = parseProviderTarget(pref);
+  if (!target.modelOverride) {
+    return target.provider === 'gemini' ||
+      target.provider === 'cloudflare' ||
+      target.provider === 'groq'
+      ? target.provider
+      : 'auto';
+  }
+  return isAllowedVisionModel(target.provider, target.modelOverride)
+    ? target.key
+    : 'auto';
+}
+
 // In-memory fallback rate limiter, cooldowns, latency EMA & JWKS cache per Worker isolate
 const memoryRateLimits = new Map();
 const memoryCooldowns = new Map();
@@ -284,18 +333,31 @@ function isSafeOpenCodeModel(model) {
   return !BLOCKED_OPENCODE_MODEL_RE.test(model);
 }
 
-export function isProviderConfigured(provider, env, { requireVision = false } = {}) {
+export function isProviderConfigured(providerSpec, env, { requireVision = false } = {}) {
+  const { provider, modelOverride } = parseProviderTarget(providerSpec);
+  if (requireVision && modelOverride && !isAllowedVisionModel(provider, modelOverride)) {
+    return false;
+  }
   switch (provider) {
     case 'gemini':
       return Boolean(env?.GEMINI_API_KEY);
     case 'cloudflare':
       return Boolean(env?.AI && typeof env.AI.run === 'function');
     case 'groq':
-      // Groq free vision model (llama-4-scout) is deprecated; text-only.
-      return !requireVision && Boolean(env?.GROQ_API_KEY);
+      if (!requireVision) {
+        return Boolean(env?.GROQ_API_KEY);
+      }
+      // Text-only openai/gpt-oss-120b must NEVER receive prescription images;
+      // require an explicitly configured allowlisted multimodal Groq model.
+      const visionModel = modelOverride || String(env?.GROQ_VISION_MODEL || '').trim();
+      return Boolean(
+        env?.GROQ_API_KEY &&
+          visionModel &&
+          isAllowedVisionModel('groq', visionModel),
+      );
     case 'opencode':
       // OpenCode stays dormant and excluded from vision routing;
-      // vision-capable providers are Gemini and Cloudflare Workers AI Vision only.
+      // it rejects external Worker calls (native-client-only free tier).
       return (
         !requireVision &&
         Boolean(env?.OPENCODE_API_KEY) &&
@@ -306,21 +368,39 @@ export function isProviderConfigured(provider, env, { requireVision = false } = 
   }
 }
 
+function defaultModelForVisionProvider(provider, env) {
+  if (provider === 'gemini') return env?.GEMINI_MODEL || 'gemini-3-flash-preview';
+  if (provider === 'cloudflare') {
+    return env?.CF_VISION_MODEL || '@cf/meta/llama-3.2-11b-vision-instruct';
+  }
+  if (provider === 'groq') return String(env?.GROQ_VISION_MODEL || '').trim();
+  return '';
+}
+
 export function buildCandidateProviders(
   preferredProvider,
   allowFallback,
   env,
   { requireVision = false } = {},
 ) {
-  const pref =
-    typeof preferredProvider === 'string'
-      ? preferredProvider.trim().toLowerCase()
-      : 'auto';
+  const rawPref = typeof preferredProvider === 'string' ? preferredProvider.trim() : 'auto';
+  const target = parseProviderTarget(rawPref);
+  const isAuto = !rawPref || rawPref.toLowerCase() === 'auto';
 
   let order = [...PROVIDER_ORDER];
-  if (pref && pref !== 'auto' && PROVIDER_ORDER.includes(pref)) {
-    order = allowFallback === false ? [pref] : [pref, ...order.filter((p) => p !== pref)];
-  } else if (!requireVision && pref === 'auto') {
+  if (!isAuto && target.provider && PROVIDER_ORDER.includes(target.provider)) {
+    if (allowFallback === false) {
+      order = [target.key];
+    } else if (requireVision && target.modelOverride) {
+      const rest = PROVIDER_ORDER.filter((p) => {
+        if (p !== target.provider) return true;
+        return defaultModelForVisionProvider(p, env) !== target.modelOverride;
+      });
+      order = [target.key, ...rest];
+    } else {
+      order = [target.key, ...order.filter((p) => p !== target.provider)];
+    }
+  } else if (!requireVision && isAuto) {
     const groqZdrConfirmed = String(env?.GROQ_ZDR_CONFIRMED || 'false').toLowerCase() === 'true';
     // Privacy gate: keep Groq strictly last-resort until owner confirms Zero Data Retention.
     // Latency EMA ordering applies only among primary providers (Gemini & Cloudflare),
@@ -343,6 +423,10 @@ export function buildCandidateProviders(
       });
     }
     order = [...sortedPrimary, ...tailPool];
+  } else if (requireVision && isAuto) {
+    // Vision Auto keeps Gemini -> Cloudflare primary and Groq Vision strictly last-resort
+    // while GROQ_ZDR_CONFIRMED is false (and skips Groq completely if GROQ_VISION_MODEL is unset).
+    order = ['gemini', 'cloudflare', 'groq'];
   }
   return order.filter((p) => isProviderConfigured(p, env, { requireVision }));
 }
@@ -443,11 +527,20 @@ function normalizeMessagesToGemini(history, userPrompt, imagePart = null) {
   return contents;
 }
 
-async function callGeminiProvider(env, spec, timeoutMs, maxOutputTokens, fetchFn = fetch) {
+async function callGeminiProvider(
+  env,
+  spec,
+  timeoutMs,
+  maxOutputTokens,
+  fetchFn = fetch,
+  modelOverride = null,
+) {
   const primary = env.GEMINI_MODEL || 'gemini-3-flash-preview';
-  const modelCandidates = spec.imagePart
-    ? Array.from(new Set(['gemini-2.5-flash', primary]))
-    : [primary];
+  const modelCandidates = modelOverride
+    ? [modelOverride]
+    : spec.imagePart
+      ? Array.from(new Set([primary, 'gemini-2.5-flash']))
+      : [primary];
 
   const payload = {
     contents: normalizeMessagesToGemini(spec.history, spec.userPrompt, spec.imagePart),
@@ -529,20 +622,64 @@ async function callGeminiProvider(env, spec, timeoutMs, maxOutputTokens, fetchFn
   throw lastErr || createProviderError(502, 'Gemini unavailable', null, 'HTTP_ERROR');
 }
 
-async function callCloudflareProvider(env, spec, timeoutMs, maxOutputTokens) {
+async function callCloudflareProvider(
+  env,
+  spec,
+  timeoutMs,
+  maxOutputTokens,
+  modelOverride = null,
+) {
   const isVision = Boolean(spec.imagePart);
-  const model = isVision
-    ? env.CF_VISION_MODEL || '@cf/meta/llama-3.2-11b-vision-instruct'
-    : env.CF_TEXT_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+  const model =
+    modelOverride ||
+    (isVision
+      ? env.CF_VISION_MODEL || '@cf/meta/llama-3.2-11b-vision-instruct'
+      : env.CF_TEXT_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast');
 
-  const runPromise = isVision
-    ? env.AI.run(model, {
-        prompt:
-          'Read and transcribe all visible handwritten or printed text in this image verbatim, including any medicine names, dosages, strengths, and frequencies. Output ONLY valid JSON: {"rawText":"...","items":[{"name":"...","dosage":"...","frequency":"..."}]}. List only text that is clearly visible; do not invent unreadable items.',
-        image: Array.from(base64ToUint8Array(spec.imagePart.data)),
+  const cfVisionPrompt =
+    'Read and transcribe all visible handwritten or printed text in this image verbatim, including any medicine names, dosages, strengths, and frequencies. Output ONLY valid JSON: {"rawText":"...","items":[{"name":"...","dosage":"...","frequency":"..."}]}. List only text that is clearly visible; do not invent unreadable items.';
+
+  const buildVisionPayload = () => {
+    const mime =
+      spec.imagePart.mimeType === 'image/jpg'
+        ? 'image/jpeg'
+        : spec.imagePart.mimeType;
+    const dataUri = `data:${mime};base64,${spec.imagePart.data}`;
+    if (model.includes('moondream')) {
+      return {
+        task: 'query',
+        image: dataUri,
+        question: cfVisionPrompt,
         max_tokens: maxOutputTokens,
         temperature: spec.temperature ?? 0.1,
-      })
+        reasoning: false,
+      };
+    }
+    if (model.includes('llama-4') || model.includes('mistral-small-3.1')) {
+      return {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: cfVisionPrompt },
+              { type: 'image_url', image_url: { url: dataUri } },
+            ],
+          },
+        ],
+        max_tokens: maxOutputTokens,
+        temperature: spec.temperature ?? 0.1,
+      };
+    }
+    return {
+      prompt: cfVisionPrompt,
+      image: Array.from(base64ToUint8Array(spec.imagePart.data)),
+      max_tokens: maxOutputTokens,
+      temperature: spec.temperature ?? 0.1,
+    };
+  };
+
+  const runPromise = isVision
+    ? env.AI.run(model, buildVisionPayload())
     : env.AI.run(model, {
         messages: normalizeMessagesToOpenAi(
           spec.systemPrompt,
@@ -566,7 +703,7 @@ async function callCloudflareProvider(env, spec, timeoutMs, maxOutputTokens) {
   } catch (err) {
     if (err?.statusCode) throw err;
     const msg = String(err?.message || '');
-    // User explicitly approved accepting the one-time Meta Llama 3.2 Vision Community License.
+    // User explicitly approved accepting the one-time Meta Llama Vision Community License.
     if (isVision && msg.includes('5016') && /agree/i.test(msg)) {
       console.log(JSON.stringify({ event: 'cf_ai_license_agree', model }));
       try {
@@ -575,12 +712,7 @@ async function callCloudflareProvider(env, spec, timeoutMs, maxOutputTokens) {
         console.log(JSON.stringify({ event: 'cf_ai_agree_response', detail: String(agreeErr?.message || '').slice(0, 160) }));
       }
       try {
-        result = await env.AI.run(model, {
-          prompt: spec.userPrompt,
-          image: Array.from(base64ToUint8Array(spec.imagePart.data)),
-          max_tokens: maxOutputTokens,
-          temperature: spec.temperature ?? 0.1,
-        });
+        result = await env.AI.run(model, buildVisionPayload());
       } catch (retryErr) {
         const retryMsg = String(retryErr?.message || '');
         console.log(JSON.stringify({ event: 'cf_ai_retry_error', model, detail: retryMsg.slice(0, 160) }));
@@ -602,6 +734,9 @@ async function callCloudflareProvider(env, spec, timeoutMs, maxOutputTokens) {
 
   const text = String(
     result?.response ??
+      result?.answer ??
+      result?.result?.response ??
+      result?.result?.answer ??
       result?.choices?.[0]?.message?.content ??
       '',
   ).trim();
@@ -632,7 +767,7 @@ async function callOpenAiCompatibleProvider({
     temperature: spec.temperature ?? 0.3,
     max_tokens: maxOutputTokens,
   };
-  if (spec.expectJson) {
+  if (spec.expectJson && !spec.imagePart) {
     payload.response_format = { type: 'json_object' };
   }
 
@@ -672,27 +807,43 @@ async function callOpenAiCompatibleProvider({
   return { text, model };
 }
 
-async function invokeProvider(provider, env, spec, timeoutMs, maxOutputTokens, deps) {
+async function invokeProvider(providerSpec, env, spec, timeoutMs, maxOutputTokens, deps) {
+  const { key, provider, modelOverride } = parseProviderTarget(providerSpec);
+  if (deps?.adapters?.[key]) {
+    return deps.adapters[key](spec, env);
+  }
   if (deps?.adapters?.[provider]) {
     return deps.adapters[provider](spec, env);
   }
   const fetchFn = deps?.fetch || fetch;
   switch (provider) {
     case 'gemini':
-      return callGeminiProvider(env, spec, timeoutMs, maxOutputTokens, fetchFn);
+      return callGeminiProvider(env, spec, timeoutMs, maxOutputTokens, fetchFn, modelOverride);
     case 'cloudflare':
-      return callCloudflareProvider(env, spec, timeoutMs, maxOutputTokens);
-    case 'groq':
+      return callCloudflareProvider(env, spec, timeoutMs, maxOutputTokens, modelOverride);
+    case 'groq': {
+      const model = spec.imagePart
+        ? modelOverride || String(env.GROQ_VISION_MODEL || '').trim()
+        : env.GROQ_MODEL || 'openai/gpt-oss-120b';
+      if (spec.imagePart && (!model || !isAllowedVisionModel('groq', model))) {
+        throw createProviderError(
+          400,
+          'Groq vision model is not configured',
+          null,
+          'NO_VISION_MODEL',
+        );
+      }
       return callOpenAiCompatibleProvider({
         providerName: 'Groq',
         endpoint: 'https://api.groq.com/openai/v1/chat/completions',
         apiKey: env.GROQ_API_KEY,
-        model: env.GROQ_MODEL || 'openai/gpt-oss-120b',
+        model,
         spec,
         timeoutMs,
         maxOutputTokens,
         fetchFn,
       });
+    }
     case 'opencode':
       return callOpenAiCompatibleProvider({
         providerName: 'OpenCode',
@@ -775,7 +926,10 @@ export async function runProviderChain({
   }
 
   let attempts = 0;
-  for (const provider of candidates) {
+  for (const candidateSpec of candidates) {
+    const target = parseProviderTarget(candidateSpec);
+    const providerKey = target.key;
+    const providerName = target.provider;
     const nowMs = nowFn();
     const elapsedTotalMs = Math.max(0, nowMs - chainStartMs);
     const remainingBudgetMs = totalBudgetMs - elapsedTotalMs;
@@ -783,19 +937,19 @@ export async function runProviderChain({
       logger({
         event: 'ai_attempt',
         feature,
-        provider,
+        provider: providerKey,
         status: 'BUDGET_EXHAUSTED',
         latencyMs: 0,
       });
       break;
     }
 
-    const cooling = await isProviderCoolingDown(provider, env, nowMs);
+    const cooling = await isProviderCoolingDown(providerKey, env, nowMs);
     if (cooling) {
       logger({
         event: 'ai_attempt',
         feature,
-        provider,
+        provider: providerKey,
         status: 'COOLDOWN_SKIP',
         latencyMs: 0,
       });
@@ -803,7 +957,7 @@ export async function runProviderChain({
     }
 
     const perProviderCap = requireVision
-      ? (provider === 'gemini' ? geminiVisionCapMs : visionPerProviderMs)
+      ? (providerName === 'gemini' ? geminiVisionCapMs : visionPerProviderMs)
       : baseTimeoutMs;
     const attemptTimeoutMs = Math.max(1200, Math.min(perProviderCap, remainingBudgetMs));
 
@@ -811,7 +965,7 @@ export async function runProviderChain({
     const startMs = nowFn();
     try {
       const result = await invokeProvider(
-        provider,
+        providerKey,
         env,
         spec,
         attemptTimeoutMs,
@@ -819,7 +973,7 @@ export async function runProviderChain({
         deps,
       );
       const latencyMs = Math.max(0, nowFn() - startMs);
-      recordProviderLatency(provider, latencyMs);
+      recordProviderLatency(providerName, latencyMs);
 
       if (validateOutput) {
         const validated = validateOutput(result.text);
@@ -827,7 +981,7 @@ export async function runProviderChain({
           logger({
             event: 'ai_attempt',
             feature,
-            provider,
+            provider: providerName,
             model: result.model,
             status: 'INVALID_JSON',
             latencyMs,
@@ -837,14 +991,14 @@ export async function runProviderChain({
         logger({
           event: 'ai_attempt',
           feature,
-          provider,
+          provider: providerName,
           model: result.model,
           status: 200,
           latencyMs,
         });
         return {
           data: validated,
-          provider,
+          provider: providerName,
           model: result.model,
           latencyMs,
           attempts,
@@ -855,14 +1009,14 @@ export async function runProviderChain({
       logger({
         event: 'ai_attempt',
         feature,
-        provider,
+        provider: providerName,
         model: result.model,
         status: 200,
         latencyMs,
       });
       return {
         text: result.text,
-        provider,
+        provider: providerName,
         model: result.model,
         latencyMs,
         attempts,
@@ -878,11 +1032,11 @@ export async function runProviderChain({
 
       if (isQuotaOrRate) {
         const cooldownSec = err?.retryAfterSec || rateLimitCooldownSec;
-        await setProviderCooldown(provider, cooldownSec, env, nowFn());
+        await setProviderCooldown(providerKey, cooldownSec, env, nowFn());
       } else if (status === 401 || status === 403 || status >= 500 || status === 504 || err?.code === 'TIMEOUT') {
         const isVisionTimeout = requireVision && (status === 504 || err?.code === 'TIMEOUT');
         await setProviderCooldown(
-          provider,
+          providerKey,
           status === 401 || status === 403
             ? rateLimitCooldownSec
             : isVisionTimeout
@@ -896,7 +1050,7 @@ export async function runProviderChain({
       logger({
         event: 'ai_attempt',
         feature,
-        provider,
+        provider: providerName,
         status,
         code: err?.code || 'ERROR',
         latencyMs,
@@ -970,7 +1124,11 @@ const REFUSAL_BOILERPLATE_RE =
 
 export function sanitizeExtractedText(raw) {
   if (typeof raw !== 'string') return '';
-  let text = raw.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim();
+  let text = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```(?:json)?/gi, '')
+    .replace(/```/g, '')
+    .trim();
   if (!text) return '';
 
   // Try extracting string field even from truncated JSON like {"rawText":"...\n
@@ -1253,13 +1411,11 @@ async function handleAnalyzePrescription(body, env, deps) {
   const logger = deps.logger || ((entry) => console.log(JSON.stringify(entry)));
   const rawPreferred =
     typeof body?.preferredProvider === 'string'
-      ? body.preferredProvider.trim().toLowerCase()
+      ? body.preferredProvider.trim()
       : 'auto';
-  // Stage 1 is strictly vision-capable providers only (Gemini -> Cloudflare).
-  const visionPreferred =
-    rawPreferred === 'gemini' || rawPreferred === 'cloudflare'
-      ? rawPreferred
-      : 'auto';
+  // Stage 1 accepts Auto, allowlisted providers (Gemini/Cloudflare/Groq vision),
+  // or allowlisted provider:model overrides only.
+  const visionPreferred = isAllowedVisionPreference(rawPreferred);
 
   const stage1Prompt = [
     'Transcribe ALL readable handwritten or printed text from this image accurately.',

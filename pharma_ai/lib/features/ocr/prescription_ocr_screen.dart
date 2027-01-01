@@ -21,7 +21,7 @@ import '../history/saved_history_hub_screen.dart';
 import '../interactions/interaction_checker_screen.dart';
 
 /// Prescription scan screen using the two-stage pipeline:
-/// Stage 1: Vision transcription (`Auto: Gemini -> Cloudflare Vision`, no Groq/OpenCode)
+/// Stage 1: Vision transcription (`Auto: Gemini -> Cloudflare Vision -> Groq Vision`)
 /// Stage 2: Text-only structuring (`Gemini -> Cloudflare -> Groq`)
 ///
 /// UI shows ONE clean result box (no duplicate text fields below), per-line BiDi
@@ -89,17 +89,91 @@ class _PrescriptionOcrScreenState extends State<PrescriptionOcrScreen> {
     return 'image/jpeg';
   }
 
-  String _friendlyProvider(String? provider) {
+  String _friendlyProvider(String? provider, [String? model]) {
+    final m = (model ?? '').toLowerCase();
     switch (provider?.toLowerCase()) {
       case 'gemini':
+        if (m.contains('3-flash')) return 'Gemini • 3 Flash';
+        if (m.contains('2.5-flash')) return 'Gemini • 2.5 Flash';
         return 'Gemini';
       case 'cloudflare':
+        if (m.contains('mistral-small-3.1')) return 'Workers AI • Mistral 3.1';
+        if (m.contains('llama-4-scout')) return 'Workers AI • Llama 4 Scout';
+        if (m.contains('moondream')) return 'Workers AI • Moondream 3.1';
+        if (m.contains('llama-3.2')) return 'Workers AI • Llama 3.2';
         return 'Workers AI';
       case 'groq':
+        if (m.contains('qwen3.8')) return 'Groq • Qwen 3.8';
         return 'Groq';
       default:
         return '';
     }
+  }
+
+  String _selectedProviderLabel(bool isAr) {
+    for (final opt in _visionProviderOptions(isAr)) {
+      if (opt.$1 == _preferredVisionProvider) return opt.$2;
+    }
+    return isAr ? 'تلقائي (الأفضل والأسرع)' : 'Auto (Best Available)';
+  }
+
+  List<(String, String, String, String)> _visionProviderOptions(bool isAr) {
+    return <(String, String, String, String)>[
+      (
+        'auto',
+        isAr ? 'تلقائي (الأفضل والأسرع)' : 'Auto (Best Available)',
+        isAr
+            ? 'Gemini ← Cloudflare ← Groq (احتياطي تلقائي)'
+            : 'Gemini → Cloudflare → Groq (auto failover)',
+        '',
+      ),
+      (
+        'gemini:gemini-3-flash-preview',
+        'Gemini 3 Flash Preview',
+        isAr ? 'الافتراضي • سريع ودقيق للصور' : 'Default • Fast & accurate',
+        'Google Gemini',
+      ),
+      (
+        'gemini:gemini-2.5-flash',
+        'Gemini 2.5 Flash',
+        isAr ? 'بديل من جوجل (يُحوَّل تلقائيًا عند الحاجة)' : 'Google fallback model',
+        'Google Gemini',
+      ),
+      (
+        'cloudflare:@cf/mistralai/mistral-small-3.1-24b-instruct',
+        'Mistral Small 3.1 24B',
+        isAr
+            ? 'قوي بالعربي والإنجليزي • بدون احتفاظ بالبيانات'
+            : 'Strong AR/EN • Zero Data Retention',
+        'Cloudflare Workers AI',
+      ),
+      (
+        'cloudflare:@cf/meta/llama-4-scout-17b-16e-instruct',
+        'Llama 4 Scout 17B',
+        isAr ? 'موديل متعدد الوسائط من Meta' : 'Meta multimodal vision model',
+        'Cloudflare Workers AI',
+      ),
+      (
+        'cloudflare:@cf/meta/llama-3.2-11b-vision-instruct',
+        'Llama 3.2 11B Vision',
+        isAr ? 'الموديل الأساسي المفعّل على Cloudflare' : 'Current default Cloudflare model',
+        'Cloudflare Workers AI',
+      ),
+      (
+        'cloudflare:@cf/moondream/moondream3.1-9B-A2B',
+        'Moondream 3.1 9B',
+        isAr ? 'سريع وخفيف لقراءة النصوص' : 'Fast & lightweight text reader',
+        'Cloudflare Workers AI',
+      ),
+      (
+        'groq:qwen/qwen3.8-27b',
+        'Qwen 3.8 27B (Vision)',
+        isAr
+            ? 'يدعم الصور على Groq • فعّل Zero Retention من لوحة Groq'
+            : 'Groq multimodal • Enable Zero Retention in Groq Console',
+        'Groq',
+      ),
+    ];
   }
 
   Future<({Uint8List bytes, String mime})> _prepareUploadBytes(
@@ -132,16 +206,14 @@ class _PrescriptionOcrScreenState extends State<PrescriptionOcrScreen> {
 
   Future<void> _showVisionProviderPicker() async {
     final l10n = AppLocalizations.of(context);
+    final isAr = l10n.isArabic;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    // Strictly vision-capable providers only (never Groq or OpenCode).
-    final options = <(String, String)>[
-      ('auto', l10n.isArabic ? 'تلقائي (Gemini ← Cloudflare)' : 'Auto (Gemini → Cloudflare)'),
-      ('gemini', 'Gemini'),
-      ('cloudflare', 'Cloudflare Workers AI'),
-    ];
+    final options = _visionProviderOptions(isAr);
+    final accent = isDark ? AppColors.darkAccent : AppColors.primary;
 
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: isDark ? AppColors.darkSurface : Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
@@ -149,37 +221,106 @@ class _PrescriptionOcrScreenState extends State<PrescriptionOcrScreen> {
         ),
       ),
       builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.lg),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                l10n.isArabic ? 'مزوّد قراءة الصورة' : 'Scan Provider',
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              ...options.map((opt) {
-                final selected = _preferredVisionProvider == opt.$1;
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Icon(
-                    selected
-                        ? Icons.radio_button_checked_rounded
-                        : Icons.radio_button_off_rounded,
-                    color: selected
-                        ? AppColors.primary
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                  title: Text(opt.$2),
-                  onTap: () {
-                    setState(() => _preferredVisionProvider = opt.$1);
-                    Navigator.pop(ctx);
-                  },
-                );
-              }),
-            ],
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.82,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(AppSpacing.lg),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  isAr ? 'مزوّد وموديل قراءة الصورة' : 'Scan Provider & Model',
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  isAr
+                      ? 'اختر تلقائي للتبديل السريع بين المزوّدين أو حدد موديل معيّن.'
+                      : 'Choose Auto for failover or pick a specific vision model.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                ...() {
+                  final widgets = <Widget>[];
+                  String lastGroup = '';
+                  for (final opt in options) {
+                    if (opt.$4.isNotEmpty && opt.$4 != lastGroup) {
+                      lastGroup = opt.$4;
+                      widgets.add(
+                        Padding(
+                          padding: const EdgeInsets.only(
+                            top: AppSpacing.sm,
+                            bottom: AppSpacing.xxs,
+                          ),
+                          child: Text(
+                            lastGroup,
+                            style: Theme.of(context)
+                                .textTheme
+                                .labelMedium
+                                ?.copyWith(
+                                  color: accent,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                          ),
+                        ),
+                      );
+                    }
+                    final selected = _preferredVisionProvider == opt.$1;
+                    widgets.add(
+                      ListTile(
+                        dense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.xs,
+                          vertical: 2,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        tileColor: selected
+                            ? accent.withValues(alpha: 0.10)
+                            : Colors.transparent,
+                        leading: Icon(
+                          selected
+                              ? Icons.radio_button_checked_rounded
+                              : Icons.radio_button_off_rounded,
+                          color: selected
+                              ? accent
+                              : Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                        title: Text(
+                          opt.$2,
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodyMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          opt.$3,
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                        onTap: () {
+                          setState(() => _preferredVisionProvider = opt.$1);
+                          Navigator.pop(ctx);
+                        },
+                      ),
+                    );
+                  }
+                  return widgets;
+                }(),
+                const SizedBox(height: AppSpacing.sm),
+                const Divider(height: 1),
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  isAr
+                      ? 'ملاحظة: يتم استخدام Groq (gpt-oss-120b) تلقائيًا في المرحلة الثانية لترتيب النص فقط. OpenCode غير متاح حاليًا من الخادم.'
+                      : 'Note: Groq (gpt-oss-120b) is used automatically for text-only structuring. OpenCode is currently unavailable from external servers.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -286,8 +427,14 @@ class _PrescriptionOcrScreenState extends State<PrescriptionOcrScreen> {
         _parsedMedicines = formattedMeds;
         _notes = notes;
         _isDraftResult = true;
-        _providerBadge = _friendlyProvider(result['provider'] as String?);
-        final s2 = _friendlyProvider(result['structuringProvider'] as String?);
+        _providerBadge = _friendlyProvider(
+          result['provider'] as String?,
+          result['model'] as String?,
+        );
+        final s2 = _friendlyProvider(
+          result['structuringProvider'] as String?,
+          result['structuringModel'] as String?,
+        );
         _structuringBadge = s2.isNotEmpty ? s2 : null;
       });
     } catch (e) {
@@ -739,6 +886,56 @@ class _PrescriptionOcrScreenState extends State<PrescriptionOcrScreen> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: _analyzing ? null : _showVisionProviderPicker,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.sm,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: (Theme.of(context).brightness == Brightness.dark
+                            ? AppColors.darkAccent
+                            : AppColors.primary)
+                        .withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: (Theme.of(context).brightness == Brightness.dark
+                              ? AppColors.darkAccent
+                              : AppColors.primary)
+                          .withValues(alpha: 0.28),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.tune_rounded,
+                        size: 16,
+                        color: Theme.of(context).brightness == Brightness.dark
+                            ? AppColors.darkAccent
+                            : AppColors.primary,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          _selectedProviderLabel(isAr),
+                          overflow: TextOverflow.ellipsis,
+                          style: Theme.of(context)
+                              .textTheme
+                              .labelMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
             if (_localPreviewBytes != null) ...[
               const SizedBox(height: AppSpacing.sm),
